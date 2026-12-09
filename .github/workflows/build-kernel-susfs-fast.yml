@@ -25,9 +25,11 @@ jobs:
       MANIFEST_URL: https://github.com/OnePlusOSS/kernel_manifest.git
       MANIFEST_BRANCH: oneplus/sm8650
       MANIFEST_FILE: oneplus_12_b.xml
-      # --- pristine AOSP GKI common (matches the device's stock/LineageOS android14-6.1 LTS) ---
+      # --- pristine AOSP GKI common pinned to android14-6.1.177 ---
       GKI_COMMON_REPO: https://android.googlesource.com/kernel/common
-      GKI_COMMON_BRANCH: android14-6.1
+      GKI_COMMON_REF: android14-6.1.177_r01
+      TANGO32_REPO: https://github.com/AmanieuSystems/tango32-module.git
+      TANGO32_COMMIT: 2d03f71f73e38f5c9c4a74eeb1c7a750e2d0403e
       # --- root variants ---
       # KSU-only tracks the fast-moving next branch. KSU+SuSFS follows the
       # documented susfs4ksu flow instead of looking for old pre-integrated
@@ -138,11 +140,11 @@ jobs:
         working-directory: /mnt/src/kp/kernel_platform
         run: |
           set -e
-          echo '--- replacing the OnePlus common fork with pristine AOSP GKI (android14-6.1) ---'
-          echo '--- this is the SAME GKI branch the device stock/LineageOS ROM tracks, so the ---'
-          echo '--- resulting GKI Image is KMI-compatible with the on-device stock vendor modules ---'
+          echo '--- replacing the OnePlus common fork with pinned AOSP GKI android14-6.1.177 ---'
+          echo '--- this is a tagged GKI base, so the build does not drift to a newer sublevel ---'
+          echo '--- resulting GKI Image keeps the android14-11 KMI used by the device modules ---'
           rm -rf common
-          git clone --depth=1 -b "$GKI_COMMON_BRANCH" "$GKI_COMMON_REPO" common
+          git clone --depth=1 -b "$GKI_COMMON_REF" "$GKI_COMMON_REPO" common
           echo '--- replacing base msm-kernel with nubia fork ---'
           rm -rf msm-kernel
           git clone --depth=1 -b "$NUBIA_BRANCH" "$NUBIA_KERNEL_REPO" msm-kernel
@@ -428,6 +430,15 @@ jobs:
             || echo 'WARN: MODULE_SIG_PROTECT absent from base gki_defconfig; may be forced elsewhere - verify resolved .config'
           echo '--- vendor fragment tail: ---'; tail -n 8 "$FRAG"
 
+      - name: Integrate Tango32 built-in
+        working-directory: /mnt/src/kp/kernel_platform
+        run: |
+          set -e
+          bash "$GITHUB_WORKSPACE/scripts/kurumi_integrate_tango32.sh" "$PWD"
+          grep -qF 'source "drivers/tango32/Kconfig"' common/drivers/Kconfig
+          grep -qF 'obj-$(CONFIG_TANGO32) += tango32/' common/drivers/Makefile
+          grep -q '^config TANGO32$' common/drivers/tango32/Kconfig
+          echo "Tango32 commit: $(cat "$GITHUB_WORKSPACE/kimg/tango32_ref")"
 
       - name: Mark common source baseline for SuSFS fast build
         working-directory: /mnt/src/kp/kernel_platform
@@ -488,11 +499,12 @@ jobs:
           if [ -z "$CFG" ]; then
             echo 'WARN: extract-ikconfig returned empty config; cannot assert CONFIG_KSU_SUSFS.'
           else
-            printf '%s\n' "$CFG" | grep -E '^CONFIG_KSU=y|^CONFIG_KSU_SUSFS=y|^CONFIG_KURUMI_SCREEN_STATE=y' || true
+            printf '%s\n' "$CFG" | grep -E '^CONFIG_KSU=y|^CONFIG_KSU_SUSFS=y|^CONFIG_KURUMI_SCREEN_STATE=y|^CONFIG_TANGO32=y' || true
             printf '%s\n' "$CFG" | grep -q '^CONFIG_KSU=y' || { echo 'ERROR: CONFIG_KSU=y not found in Image'; exit 1; }
             printf '%s\n' "$CFG" | grep -q '^CONFIG_KSU_SUSFS=y' || { echo 'ERROR: CONFIG_KSU_SUSFS=y not found in Image'; exit 1; }
             printf '%s\n' "$CFG" | grep -q '^CONFIG_KURUMI_SCREEN_STATE=y' || { echo 'ERROR: CONFIG_KURUMI_SCREEN_STATE=y not found in Image'; exit 1; }
-            echo 'OK: CONFIG_KSU=y, CONFIG_KSU_SUSFS=y and CONFIG_KURUMI_SCREEN_STATE=y are baked into the fast Image.'
+            printf '%s\n' "$CFG" | grep -q '^CONFIG_TANGO32=y' || { echo 'ERROR: CONFIG_TANGO32=y not found in Image'; exit 1; }
+            echo 'OK: CONFIG_KSU=y, CONFIG_KSU_SUSFS=y, CONFIG_TANGO32=y and CONFIG_KURUMI_SCREEN_STATE=y are baked into the fast Image.'
             printf '%s\n' "$CFG" | grep -E '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=|^CONFIG_LRU_GEN=|^CONFIG_LRU_GEN_ENABLED=|^CONFIG_RCU_LAZY=|^CONFIG_RCU_LAZY_DEFAULT_OFF=' || true
             printf '%s\n' "$CFG" | grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y' || { echo 'ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y not found in Image'; exit 1; }
             printf '%s\n' "$CFG" | grep -q '^CONFIG_LRU_GEN=y' || { echo 'ERROR: CONFIG_LRU_GEN=y not found in Image'; exit 1; }

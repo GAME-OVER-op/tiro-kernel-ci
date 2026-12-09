@@ -29,9 +29,11 @@ jobs:
       MANIFEST_URL: https://github.com/OnePlusOSS/kernel_manifest.git
       MANIFEST_BRANCH: oneplus/sm8650
       MANIFEST_FILE: oneplus_12_b.xml
-      # --- pristine AOSP GKI common (matches the device's stock/LineageOS android14-6.1 LTS) ---
+      # --- pristine AOSP GKI common pinned to android14-6.1.177 ---
       GKI_COMMON_REPO: https://android.googlesource.com/kernel/common
-      GKI_COMMON_BRANCH: android14-6.1
+      GKI_COMMON_REF: android14-6.1.177_r01
+      TANGO32_REPO: https://github.com/AmanieuSystems/tango32-module.git
+      TANGO32_COMMIT: 2d03f71f73e38f5c9c4a74eeb1c7a750e2d0403e
       # --- root variants ---
       # KSU-only tracks the fast-moving next branch. KSU+SuSFS follows the
       # documented susfs4ksu flow instead of looking for old pre-integrated
@@ -230,11 +232,11 @@ jobs:
         working-directory: /mnt/src/kp/kernel_platform
         run: |
           set -e
-          echo '--- replacing the OnePlus common fork with pristine AOSP GKI (android14-6.1) ---'
-          echo '--- this is the SAME GKI branch the device stock/LineageOS ROM tracks, so the ---'
-          echo '--- resulting GKI Image is KMI-compatible with the on-device stock vendor modules ---'
+          echo '--- replacing the OnePlus common fork with pinned AOSP GKI android14-6.1.177 ---'
+          echo '--- this is a tagged GKI base, so the build does not drift to a newer sublevel ---'
+          echo '--- resulting GKI Image keeps the android14-11 KMI used by the device modules ---'
           rm -rf common
-          git clone --depth=1 -b "$GKI_COMMON_BRANCH" "$GKI_COMMON_REPO" common
+          git clone --depth=1 -b "$GKI_COMMON_REF" "$GKI_COMMON_REPO" common
           echo '--- replacing base msm-kernel with nubia fork ---'
           rm -rf msm-kernel
           git clone --depth=1 -b "$NUBIA_BRANCH" "$NUBIA_KERNEL_REPO" msm-kernel
@@ -525,6 +527,16 @@ jobs:
             || echo 'WARN: MODULE_SIG_PROTECT absent from base gki_defconfig; may be forced elsewhere - verify resolved .config'
           echo '--- vendor fragment tail: ---'; tail -n 8 "$FRAG"
 
+      - name: Integrate Tango32 built-in
+        working-directory: /mnt/src/kp/kernel_platform
+        run: |
+          set -e
+          bash "$GITHUB_WORKSPACE/scripts/kurumi_integrate_tango32.sh" "$PWD"
+          grep -qF 'source "drivers/tango32/Kconfig"' common/drivers/Kconfig
+          grep -qF 'obj-$(CONFIG_TANGO32) += tango32/' common/drivers/Makefile
+          grep -q '^config TANGO32$' common/drivers/tango32/Kconfig
+          echo "Tango32 commit: $(cat "$GITHUB_WORKSPACE/kimg/tango32_ref")"
+
       - name: Build kernel (standalone Kleaf/Bazel)
         working-directory: /mnt/src/kp/kernel_platform
         env:
@@ -636,6 +648,10 @@ jobs:
             echo "ERROR: CONFIG_KURUMI_SCREEN_STATE missing from the built GKI Image."
             exit 1
           fi
+          echo "$CFG" | grep -E '^CONFIG_TANGO32=' || true
+          echo "$CFG" | grep -q '^CONFIG_TANGO32=y' \
+            || { echo "ERROR: CONFIG_TANGO32 missing from the built GKI Image - Tango32 driver was not built in."; exit 1; }
+          echo "OK: CONFIG_TANGO32=y is in the built kernel Image (/dev/tango32 available)."
           echo "$CFG" | grep -E '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=|^CONFIG_LRU_GEN=|^CONFIG_LRU_GEN_ENABLED=|^CONFIG_RCU_LAZY=|^CONFIG_RCU_LAZY_DEFAULT_OFF=' || true
           echo "$CFG" | grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y' || { echo "ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y missing from built Image."; exit 1; }
           echo "$CFG" | grep -q '^CONFIG_LRU_GEN=y' || { echo "ERROR: CONFIG_LRU_GEN=y missing from built Image."; exit 1; }
@@ -983,12 +999,17 @@ jobs:
             echo
 
             echo "### Google GKI base"
-            echo "- Branch pulled: ${GKI_COMMON_BRANCH:-unknown}"
+            echo "- Ref pulled: ${GKI_COMMON_REF:-unknown}"
             GKIVER="$(awk '/^VERSION = /{v=$3} /^PATCHLEVEL = /{p=$3} /^SUBLEVEL = /{s=$3} END{printf "%s.%s.%s", v, p, s}' "$KP/common/Makefile" 2>/dev/null || true)"
             [ -n "$GKIVER" ] && echo "- Kernel base version: ${GKIVER}"
             repo_lines "$KP/common" "GKI commit"
-            echo "- Recent commits on that branch:"
+            echo "- Recent commits on that ref:"
             git -C "$KP/common" log -3 --format='  - %h %cI %s' 2>/dev/null || echo '  - unavailable'
+            echo
+
+            echo "### Tango32"
+            echo "- Repository: ${TANGO32_REPO:-unknown}"
+            echo "- Commit: ${TANGO32_COMMIT:-unknown}"
             echo
 
             echo "### Device / vendor sources"
